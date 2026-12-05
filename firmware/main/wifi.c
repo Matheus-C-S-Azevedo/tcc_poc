@@ -32,7 +32,7 @@ static void tratar_evento(void *arg, esp_event_base_t base, int32_t id, void *da
     }
 }
 
-esp_err_t wifi_conectar(uint32_t timeout_ms, esp_ip4_addr_t *ip)
+esp_err_t wifi_iniciar(void)
 {
     if (strlen(CONFIG_TCC_WIFI_SSID) == 0) {
         ESP_LOGE(TAG, "SSID não configurado (defina CONFIG_TCC_WIFI_SSID em sdkconfig.local)");
@@ -67,6 +67,26 @@ esp_err_t wifi_conectar(uint32_t timeout_ms, esp_ip4_addr_t *ip)
 #endif
 
     ESP_LOGI(TAG, "Conectando em \"%s\"...", CONFIG_TCC_WIFI_SSID);
+    return ESP_OK;
+}
+
+bool wifi_conectado(esp_ip4_addr_t *ip)
+{
+    if (s_eventos == NULL || !(xEventGroupGetBits(s_eventos) & BIT_CONECTADO)) {
+        return false;
+    }
+    if (ip) {
+        *ip = s_ip;
+    }
+    return true;
+}
+
+esp_err_t wifi_conectar(uint32_t timeout_ms, esp_ip4_addr_t *ip)
+{
+    esp_err_t err = wifi_iniciar();
+    if (err != ESP_OK) {
+        return err;
+    }
     EventBits_t bits = xEventGroupWaitBits(s_eventos, BIT_CONECTADO, pdFALSE, pdTRUE,
                                            pdMS_TO_TICKS(timeout_ms));
     if (!(bits & BIT_CONECTADO)) {

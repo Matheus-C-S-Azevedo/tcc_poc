@@ -29,3 +29,6 @@ esp_err_t historico_iniciar(aas_model_t *model);
 
 /** Enfileira um registro sem bloquear. Fila cheia: descarta e conta. Seguro antes de iniciar. */
 void historico_registrar(const historico_registro_t *r);
+
+/** Cartão montado e gravando. */
+bool historico_ok(void);

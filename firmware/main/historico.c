@@ -41,6 +41,7 @@ static volatile uint32_t s_descartados_fila;   /* incrementado pela aquisição 
 static aas_prop_t *s_p_gravados, *s_p_descartados;
 
 static sdmmc_card_t *s_cartao;
+static volatile bool s_montado;                /* lido pelo laço principal (estado e LEDs) */
 static FILE *s_arq;
 static char s_nome[48];
 static uint32_t s_gravados, s_descartados_sd, s_desde_fsync;
@@ -89,6 +90,7 @@ static bool montar(void)
         }
         return false;
     }
+    s_montado = true;
     ESP_LOGI(TAG, "Cartão montado em %lld ms: %s, %llu MB", (esp_timer_get_time() - t0) / 1000,
              s_cartao->cid.name,
              ((uint64_t)s_cartao->csd.capacity * s_cartao->csd.sector_size) / (1024 * 1024));
@@ -110,6 +112,7 @@ static void fechar(void)
 
 static void desmontar(void)
 {
+    s_montado = false;
     if (s_arq) {
         fclose(s_arq); /* o cartão pode já ter sumido: sem fsync */
         s_arq = NULL;
@@ -246,4 +249,9 @@ esp_err_t historico_iniciar(aas_model_t *model)
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+bool historico_ok(void)
+{
+    return s_montado;
 }

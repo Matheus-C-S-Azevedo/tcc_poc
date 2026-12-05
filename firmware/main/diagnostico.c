@@ -65,3 +65,8 @@ void diagnostico_atualizar(void)
     aas_prop_set_int(p.rssi, rssi);
     aas_model_unlock(s_model);
 }
+
+void diagnostico_definir_servidor(aas_server_t *servidor)
+{
+    s_servidor = servidor;
+}

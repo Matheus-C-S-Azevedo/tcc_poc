@@ -9,9 +9,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 
 #include "calculo.h"
-#include "diagnostico.h"
 #include "historico.h"
 #include "tempo.h"
 
@@ -57,6 +57,19 @@ static adc_continuous_handle_t s_adc;
 static adc_cali_handle_t s_cali_v, s_cali_i;
 static adc_channel_t s_canal_v, s_canal_i;
 static volatile uint32_t s_overflows;
+
+/* Energia acumulada: escrita pela task da aquisição (núcleo 1) e lida pelo laço principal
+ * (núcleo 0), que a salva na NVS. double não é atômico no Xtensa: protegido por spinlock. */
+static portMUX_TYPE s_mux_energia = portMUX_INITIALIZER_UNLOCKED;
+static double s_energia_wh;
+static volatile bool s_sinal_ok;
+static double s_energia_salva_wh;
+static int64_t s_ultimo_salvamento_us;
+
+#define NVS_NAMESPACE      "medidor"
+#define NVS_CHAVE_ENERGIA  "energia"      /* int64, em 0,1 mWh */
+#define SALVAR_MIN_US      (60 * 1000000LL)
+#define SALVAR_MIN_WH      0.1
 
 static struct {
     aas_prop_t *v, *i, *p, *s, *fp, *energia, *ultima, *tempo_proc, *overflows;
@@ -108,12 +121,10 @@ static void tarefa_aquisicao(void *arg)
 {
     calc_t *calc = arg;
     calc_resultado_t r;
-    double energia_wh = 0;
     int32_t v_pendente = -1;
     uint32_t pares = 0;
     int64_t tempo_proc = 0;
     int64_t inicio_janela = esp_timer_get_time();
-    bool sinal_ok = true;
     bool anterior_ok = false;   /* a 1ª janela depois do boot ou de uma falha também é descartada */
     uint32_t fora_da_faixa = 0;
 
@@ -171,13 +182,14 @@ static void tarefa_aquisicao(void *arg)
                     memset(&r, 0, sizeof(r));          /* publica zero, não um valor espúrio */
                     r.v_dc_mv = dc_v;
                     r.i_dc_mv = dc_i;
-                } else if (r.p_w > 0) {
-                    energia_wh += r.p_w * (pares / (double)FS_CANAL_HZ) / 3600.0;
                 }
-                if (valida != sinal_ok) {
-                    sinal_ok = valida;
-                    diagnostico_estado(valida ? "Running" : "NoSignal");
+                taskENTER_CRITICAL(&s_mux_energia);
+                if (valida && r.p_w > 0) {
+                    s_energia_wh += r.p_w * (pares / (double)FS_CANAL_HZ) / 3600.0;
                 }
+                double energia_wh = s_energia_wh;
+                taskEXIT_CRITICAL(&s_mux_energia);
+                s_sinal_ok = valida;
                 publicar(&r, energia_wh, tempo_proc);
                 historico_registro_t h = {
                     .hora = time(NULL), .hora_ok = tempo_sincronizado(), .valido = valida,
@@ -235,6 +247,18 @@ esp_err_t aquisicao_iniciar(aas_model_t *model)
         return ESP_ERR_NOT_FOUND;
     }
 
+    /* Energia acumulada salva antes da última queda de energia */
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
+        int64_t e = 0;
+        if (nvs_get_i64(nvs, NVS_CHAVE_ENERGIA, &e) == ESP_OK) {
+            s_energia_wh = s_energia_salva_wh = e / 10000.0;
+            ESP_LOGI(TAG, "Energia acumulada restaurada da NVS: %.4f Wh", s_energia_wh);
+        }
+        nvs_close(nvs);
+    }
+    s_ultimo_salvamento_us = esp_timer_get_time();
+
     static calc_t calc;
     calc_config_t cfg = {
         .k_v = ler_cal(CAL "VoltageFactor", 577.6),
@@ -282,4 +306,53 @@ esp_err_t aquisicao_iniciar(aas_model_t *model)
     ESP_LOGI(TAG, "ADC1 canais %d (GPIO %d) e %d (GPIO %d) a %d Hz cada, núcleo %d",
              s_canal_v, GPIO_TENSAO, s_canal_i, GPIO_CORRENTE, FS_CANAL_HZ, NUCLEO_TASK);
     return ESP_OK;
+}
+
+bool aquisicao_sinal_ok(void)
+{
+    return s_sinal_ok;
+}
+
+static esp_err_t gravar_energia(double wh)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_i64(nvs, NVS_CHAVE_ENERGIA, (int64_t)llround(wh * 10000.0));
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+    return err;
+}
+
+void aquisicao_salvar_energia(void)
+{
+    taskENTER_CRITICAL(&s_mux_energia);
+    double e = s_energia_wh;
+    taskEXIT_CRITICAL(&s_mux_energia);
+    int64_t agora = esp_timer_get_time();
+    if (e - s_energia_salva_wh < SALVAR_MIN_WH || agora - s_ultimo_salvamento_us < SALVAR_MIN_US) {
+        return;
+    }
+    esp_err_t err = gravar_energia(e);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Falha ao salvar a energia na NVS: %s", esp_err_to_name(err));
+        return;
+    }
+    s_energia_salva_wh = e;
+    s_ultimo_salvamento_us = agora;
+}
+
+void aquisicao_zerar_energia(void)
+{
+    taskENTER_CRITICAL(&s_mux_energia);
+    s_energia_wh = 0;
+    taskEXIT_CRITICAL(&s_mux_energia);
+    s_energia_salva_wh = 0;
+    s_ultimo_salvamento_us = esp_timer_get_time();
+    esp_err_t err = gravar_energia(0);
+    ESP_LOGW(TAG, "Energia acumulada zerada (%s)", esp_err_to_name(err));
 }

@@ -14,3 +14,6 @@ void diagnostico_estado(const char *estado);
 
 /** @brief Atualiza as métricas de memória, rede e tempo ligado (chamar a cada 1 s). */
 void diagnostico_atualizar(void);
+
+/** @brief Informa o servidor OPC UA quando ele sobe (depois do boot, ao conectar no Wi-Fi). */
+void diagnostico_definir_servidor(aas_server_t *servidor);
