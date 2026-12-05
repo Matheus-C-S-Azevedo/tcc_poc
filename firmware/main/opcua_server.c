@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "open62541.h"
+#include "reset_info.h"
 
 #define PILHA_TASK      (24 * 1024)
 #define PRIORIDADE_TASK 5
@@ -20,13 +21,13 @@ static const char *TAG = "opcua";
 static esp_ip4_addr_t s_ip;
 static UA_UInt16 s_ns;
 
-static void adicionar_variavel(UA_Server *server, const UA_NodeId *pai,
-                               char *nome, char *descricao)
+// Cria uma variável somente leitura com o valor inicial dado (o servidor copia o valor)
+static void adicionar_variavel(UA_Server *server, const UA_NodeId *pai, char *nome,
+                               char *descricao, void *valor, const UA_DataType *tipo)
 {
     UA_VariableAttributes attr = UA_VariableAttributes_default;
-    UA_UInt32 zero = 0;
-    UA_Variant_setScalar(&attr.value, &zero, &UA_TYPES[UA_TYPES_UINT32]);
-    attr.dataType = UA_TYPES[UA_TYPES_UINT32].typeId;
+    UA_Variant_setScalar(&attr.value, valor, tipo);
+    attr.dataType = tipo->typeId;
     attr.displayName = UA_LOCALIZEDTEXT("pt-BR", nome);
     attr.description = UA_LOCALIZEDTEXT("pt-BR", descricao);
     attr.accessLevel = UA_ACCESSLEVELMASK_READ;
@@ -50,12 +51,20 @@ static void criar_nos(UA_Server *server)
                             UA_QUALIFIEDNAME(s_ns, "Diagnostico"),
                             UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE), attr, NULL, NULL);
 
-    adicionar_variavel(server, &pasta, "HeapInternoLivre", "SRAM interna livre agora (bytes)");
-    adicionar_variavel(server, &pasta, "HeapInternoMinimo", "Menor SRAM interna livre desde o boot (bytes)");
-    adicionar_variavel(server, &pasta, "HeapInternoMaiorBloco", "Maior bloco contíguo livre na SRAM interna (bytes)");
-    adicionar_variavel(server, &pasta, "HeapPsramLivre", "PSRAM livre agora (bytes)");
-    adicionar_variavel(server, &pasta, "PilhaOpcuaLivre", "Menor folga de pilha da task OPC UA (bytes)");
-    adicionar_variavel(server, &pasta, "TempoLigado", "Tempo desde o boot (s)");
+    UA_UInt32 zero = 0;
+    const UA_DataType *u32 = &UA_TYPES[UA_TYPES_UINT32];
+    adicionar_variavel(server, &pasta, "HeapInternoLivre", "SRAM interna livre agora (bytes)", &zero, u32);
+    adicionar_variavel(server, &pasta, "HeapInternoMinimo", "Menor SRAM interna livre desde o boot (bytes)", &zero, u32);
+    adicionar_variavel(server, &pasta, "HeapInternoMaiorBloco", "Maior bloco contíguo livre na SRAM interna (bytes)", &zero, u32);
+    adicionar_variavel(server, &pasta, "HeapPsramLivre", "PSRAM livre agora (bytes)", &zero, u32);
+    adicionar_variavel(server, &pasta, "PilhaOpcuaLivre", "Menor folga de pilha da task OPC UA (bytes)", &zero, u32);
+    adicionar_variavel(server, &pasta, "TempoLigado", "Tempo desde o boot (s)", &zero, u32);
+
+    // Fixo durante a execução: só muda no próximo boot
+    UA_String motivo = UA_STRING((char *)reset_info_motivo());
+    adicionar_variavel(server, &pasta, "MotivoReset",
+                       "Motivo do último reset (POWERON, SW, PANIC, TASK_WDT, BROWNOUT...)",
+                       &motivo, &UA_TYPES[UA_TYPES_STRING]);
 }
 
 static void escrever_u32(UA_Server *server, char *nome, UA_UInt32 valor)

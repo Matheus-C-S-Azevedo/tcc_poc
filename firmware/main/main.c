@@ -8,6 +8,7 @@
 #include "nvs_flash.h"
 #include "aas_core.h"
 #include "opcua_server.h"
+#include "reset_info.h"
 #include "wifi.h"
 
 #define TIMEOUT_WIFI_MS 30000
@@ -59,6 +60,10 @@ static void iniciar_nvs(void)
 void app_main(void)
 {
     ESP_LOGI(TAG, "esp_aas_core v%s", aas_core_version());
+    ESP_LOGI(TAG, "Motivo do último reset: %s", reset_info_motivo());
+    if (reset_info_foi_brownout()) {
+        ESP_LOGW(TAG, "Reinício por queda de tensão (brownout): verifique a fonte de 5 V");
+    }
     log_system_info();
     log_heap("boot");
 
