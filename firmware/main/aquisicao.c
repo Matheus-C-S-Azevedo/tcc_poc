@@ -12,6 +12,7 @@
 
 #include "calculo.h"
 #include "diagnostico.h"
+#include "historico.h"
 #include "tempo.h"
 
 static const char *TAG = "aquisicao";
@@ -158,6 +159,13 @@ static void tarefa_aquisicao(void *arg)
                     diagnostico_estado(valida ? "Running" : "NoSignal");
                 }
                 publicar(&r, energia_wh, tempo_proc);
+                historico_registro_t h = {
+                    .hora = time(NULL), .hora_ok = tempo_sincronizado(), .valido = valida,
+                    .uptime_s = (uint32_t)(agora / 1000000), .v_rms = r.v_rms, .i_rms = r.i_rms,
+                    .p_w = r.p_w, .s_va = r.s_va, .fp = r.fp, .fi_graus = r.fi_graus,
+                    .energia_wh = energia_wh,
+                };
+                historico_registrar(&h); /* não bloqueia: fila para a task do SD */
                 ESP_LOGI(TAG, "V=%.2f V  I=%.3f A  P=%.2f W  S=%.2f VA  FP=%.3f  Q=%.2f var  fi=%.2f°  "
                          "DC v/i=%.0f/%.0f mV  fs=%.0f Hz  proc=%lld us  ovf=%" PRIu32,
                          r.v_rms, r.i_rms, r.p_w, r.s_va, r.fp, r.q_var, r.fi_graus, r.v_dc_mv,

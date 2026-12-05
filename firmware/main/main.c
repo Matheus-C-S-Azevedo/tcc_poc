@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "aas_core.h"
 #include "aquisicao.h"
+#include "historico.h"
 #include "diagnostico.h"
 #include "opcua_server.h"
 #include "tempo.h"
@@ -109,6 +110,10 @@ static void iniciar_aas(const esp_ip4_addr_t *ip)
     log_heap("opcua");
 
     ESP_ERROR_CHECK(diagnostico_iniciar(model, servidor));
+    err = historico_iniciar(model); /* falha não é fatal: segue medindo, sem histórico */
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Histórico no SD desativado: %s", esp_err_to_name(err));
+    }
     ESP_ERROR_CHECK(aquisicao_iniciar(model));
     diagnostico_estado("Running");
     while (true) {

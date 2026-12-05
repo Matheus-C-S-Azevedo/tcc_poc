@@ -24,6 +24,13 @@ menu "TCC PoC"
         int "Porta do servidor OPC UA"
         default 4840
 
+    config TCC_SD_FORMATAR
+        bool "Formatar o cartão SD em FAT32 se ele não tiver FAT (APAGA o cartão)"
+        default n
+        help
+            O FatFs do ESP-IDF vem sem exFAT, e cartões acima de 32 GB saem de fábrica em exFAT.
+            Ligar só para preparar um cartão novo, gravar uma vez e desligar de novo.
+
     choice TCC_SERVIDOR
         prompt "Servidor OPC UA"
         default TCC_SERVIDOR_AAS
