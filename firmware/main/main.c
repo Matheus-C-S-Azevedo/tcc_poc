@@ -6,12 +6,21 @@
 #include "esp_heap_caps.h"
 #include "esp_rom_sys.h"
 #include "nvs_flash.h"
+#include "esp_app_desc.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "aas_core.h"
+#include "diagnostico.h"
 #include "opcua_server.h"
 #include "reset_info.h"
 #include "wifi.h"
 
 #define TIMEOUT_WIFI_MS 30000
+
+// Modelo AAS embutido no firmware (EMBED_TXTFILES em main/CMakeLists.txt)
+extern const char aas_json_inicio[] asm("_binary_energy_meter_aas_json_start");
+extern const char aas_json_fim[] asm("_binary_energy_meter_aas_json_end");
 
 static const char *TAG = "tcc_poc";
 
@@ -57,6 +66,55 @@ static void iniciar_nvs(void)
     ESP_ERROR_CHECK(err);
 }
 
+#if CONFIG_TCC_SERVIDOR_AAS
+// Carrega o modelo AAS, sobe o servidor OPC UA e mantém o diagnóstico atualizado
+static void iniciar_aas(const esp_ip4_addr_t *ip)
+{
+    aas_model_t *model;
+    // EMBED_TXTFILES acrescenta um '\0' ao final: não faz parte do JSON
+    size_t tamanho = (size_t)(aas_json_fim - aas_json_inicio) - 1;
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t err = aas_model_load_json(aas_json_inicio, tamanho, &model);
+    int64_t t_carga = esp_timer_get_time() - t0;
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Falha ao carregar o modelo AAS: %s", esp_err_to_name(err));
+        return;
+    }
+    aas_model_stats_t st;
+    aas_model_get_stats(model, &st);
+    ESP_LOGI(TAG, "Modelo AAS: JSON de %zu bytes carregado em %lld us; modelo ocupa %zu bytes",
+             tamanho, t_carga, st.bytes);
+    log_heap("aas");
+
+    aas_set_string(model, "Identification/FirmwareVersion", esp_app_get_description()->version);
+
+    char host[16];
+    snprintf(host, sizeof(host), IPSTR, IP2STR(ip));
+    aas_server_config_t cfg = AAS_SERVER_CONFIG_DEFAULT();
+    cfg.port = CONFIG_TCC_OPCUA_PORT;
+    cfg.endpoint_host = host;
+    cfg.application_name = "TCC PoC - AAS embarcado";
+    cfg.application_uri = "urn:tcc:poc";
+
+    aas_server_t *servidor;
+    t0 = esp_timer_get_time();
+    err = aas_server_start(model, &cfg, &servidor);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Falha ao iniciar o servidor OPC UA: %s", esp_err_to_name(err));
+        return;
+    }
+    ESP_LOGI(TAG, "Servidor AAS no ar em %lld ms", (esp_timer_get_time() - t0) / 1000);
+    log_heap("opcua");
+
+    ESP_ERROR_CHECK(diagnostico_iniciar(model, servidor));
+    diagnostico_estado("Running");
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        diagnostico_atualizar();
+    }
+}
+#endif
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "esp_aas_core v%s", aas_core_version());
@@ -77,5 +135,9 @@ void app_main(void)
     }
     log_heap("wifi");
 
+#if CONFIG_TCC_SERVIDOR_MINIMO
     opcua_server_iniciar(&ip);
+#else
+    iniciar_aas(&ip);
+#endif
 }

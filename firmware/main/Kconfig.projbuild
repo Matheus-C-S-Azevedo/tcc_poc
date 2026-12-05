@@ -24,4 +24,18 @@ menu "TCC PoC"
         int "Porta do servidor OPC UA"
         default 4840
 
+    choice TCC_SERVIDOR
+        prompt "Servidor OPC UA"
+        default TCC_SERVIDOR_AAS
+        help
+            Permite gravar as duas versões a partir do mesmo código, para comparar o custo
+            de memória e a latência do AAS completo com o servidor mínimo.
+
+        config TCC_SERVIDOR_AAS
+            bool "AAS completo (esp_aas_core, modelo do medidor)"
+
+        config TCC_SERVIDOR_MINIMO
+            bool "Servidor mínimo da prova de viabilidade (6 variáveis de diagnóstico)"
+    endchoice
+
 endmenu
