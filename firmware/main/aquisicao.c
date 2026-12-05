@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 
 #include "calculo.h"
+#include "diagnostico.h"
 #include "tempo.h"
 
 static const char *TAG = "aquisicao";
@@ -24,6 +25,16 @@ static const char *TAG = "aquisicao";
 #define RESULTADOS_QUADRO  256                    /* ~21 ms por leitura do DMA */
 #define BYTES_QUADRO       (RESULTADOS_QUADRO * SOC_ADC_DIGI_RESULT_BYTES)
 #define BYTES_POOL         (BYTES_QUADRO * 8)     /* ~170 ms de folga no driver */
+
+/* Constantes desta placa, medidas no ensaio de 05/12/2026 (registro D11/D12) */
+#define POLARIDADE_I       (-1)       /* ACS712 montado no sentido inverso: P saía negativo */
+#define I_RUIDO_A          0.061      /* ruído RMS bruto do canal de corrente: 0,043 A medidos sem carga com
+                                       * a corrente interpolada em meia amostra (atenuação de √2) */
+#define I_PARTIDA_A        0.08       /* corrente de partida (~10 VA em 127 V) */
+/* Nível DC esperado nos pinos (~1,5 V = metade da alimentação × divisor 0,6). Fora desta faixa os
+ * sensores estão sem alimentação (placa só no USB) ou ligando: a janela é descartada. */
+#define DC_MIN_MV          1250
+#define DC_MAX_MV          1750
 
 #define PILHA_TASK         4096
 #define PRIORIDADE_TASK    10
@@ -80,6 +91,11 @@ static void publicar(const calc_resultado_t *r, double energia_wh, int64_t tempo
     aas_model_unlock(s_model);
 }
 
+static bool dc_valido(double mv)
+{
+    return mv >= DC_MIN_MV && mv <= DC_MAX_MV;
+}
+
 static void tarefa_aquisicao(void *arg)
 {
     calc_t *calc = arg;
@@ -89,6 +105,7 @@ static void tarefa_aquisicao(void *arg)
     uint32_t pares = 0;
     int64_t tempo_proc = 0;
     int64_t inicio_janela = esp_timer_get_time();
+    bool sinal_ok = true;
 
     while (true) {
         uint32_t lidos = 0;
@@ -125,14 +142,26 @@ static void tarefa_aquisicao(void *arg)
                 t0 = agora;
                 double duracao_s = (agora - inicio_janela) / 1e6;
                 calc_fechar_janela(calc, &r);
-                if (r.p_w > 0) {
+                bool valida = dc_valido(r.v_dc_mv) && dc_valido(r.i_dc_mv);
+                if (!valida) {
+                    ESP_LOGW(TAG, "Janela descartada: DC v/i=%.0f/%.0f mV (sensores sem alimentação?)",
+                             r.v_dc_mv, r.i_dc_mv);
+                    double dc_v = r.v_dc_mv, dc_i = r.i_dc_mv;
+                    memset(&r, 0, sizeof(r));          /* publica zero, não um valor espúrio */
+                    r.v_dc_mv = dc_v;
+                    r.i_dc_mv = dc_i;
+                } else if (r.p_w > 0) {
                     energia_wh += r.p_w * (pares / (double)FS_CANAL_HZ) / 3600.0;
                 }
+                if (valida != sinal_ok) {
+                    sinal_ok = valida;
+                    diagnostico_estado(valida ? "Running" : "NoSignal");
+                }
                 publicar(&r, energia_wh, tempo_proc);
-                ESP_LOGI(TAG, "V=%.2f V  I=%.3f A  P=%.2f W  S=%.2f VA  FP=%.3f  "
+                ESP_LOGI(TAG, "V=%.2f V  I=%.3f A  P=%.2f W  S=%.2f VA  FP=%.3f  Q=%.2f var  fi=%.2f°  "
                          "DC v/i=%.0f/%.0f mV  fs=%.0f Hz  proc=%lld us  ovf=%" PRIu32,
-                         r.v_rms, r.i_rms, r.p_w, r.s_va, r.fp, r.v_dc_mv, r.i_dc_mv,
-                         pares / duracao_s, tempo_proc, s_overflows);
+                         r.v_rms, r.i_rms, r.p_w, r.s_va, r.fp, r.q_var, r.fi_graus, r.v_dc_mv,
+                         r.i_dc_mv, pares / duracao_s, tempo_proc, s_overflows);
                 pares = 0;
                 tempo_proc = 0;
                 inicio_janela = agora;
@@ -180,11 +209,16 @@ esp_err_t aquisicao_iniciar(aas_model_t *model)
     static calc_t calc;
     calc_config_t cfg = {
         .k_v = ler_cal(CAL "VoltageFactor", 577.6),
-        .k_i = ler_cal(CAL "CurrentFactor", 8.98),
+        .k_i = POLARIDADE_I * ler_cal(CAL "CurrentFactor", 8.98),
         .fs_hz = FS_CANAL_HZ,
         .f_rede_hz = F_REDE_HZ,
         .atraso_amostragem = 0.5,
-        .fase_graus = ler_cal(CAL "PhaseCorrection", 0),
+        /* PhaseCorrection no AAS = ângulo que a corrente parece atrasada em relação à tensão com uma
+         * carga resistiva (o que a placa mede como fi sem correção). O cálculo recebe o atraso do canal
+         * de tensão, que é o oposto. */
+        .fase_graus = -ler_cal(CAL "PhaseCorrection", 0),
+        .i_partida_a = I_PARTIDA_A,
+        .i_ruido_a = I_RUIDO_A,
     };
     calc_iniciar(&calc, &cfg);
     ESP_LOGI(TAG, "Calibração do AAS: k_v=%.2f V/V, k_i=%.3f A/V, fase=%.2f°", cfg.k_v, cfg.k_i, cfg.fase_graus);

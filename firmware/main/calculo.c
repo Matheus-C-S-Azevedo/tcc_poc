@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 #define S_DESPREZIVEL_VA 0.5   /* abaixo disso o FP não tem significado (sem carga) */
 
 void calc_configurar(calc_t *c, const calc_config_t *cfg)
@@ -20,6 +24,12 @@ void calc_configurar(calc_t *c, const calc_config_t *cfg)
         atraso = -limite;
     }
     c->atraso_q8 = (int32_t)lround(atraso * 256.0);
+    /* A interpolação linear é uma média ponderada de duas amostras: atenua o ruído branco do canal
+     * interpolado. Só importa para a corrente (desconto do ruído em I_rms). */
+    double f = (c->atraso_q8 > 0) ? (c->atraso_q8 & 0xff) / 256.0 : 0.0;
+    c->ganho_ruido_i = sqrt((1 - f) * (1 - f) + f * f);
+    long q = lround(cfg->fs_hz / (4.0 * cfg->f_rede_hz));
+    c->atraso_q = (q < 1) ? 1 : (q > CALC_HIST_Q - 1) ? CALC_HIST_Q - 1 : (uint32_t)q;
 }
 
 void calc_iniciar(calc_t *c, const calc_config_t *cfg)
@@ -69,6 +79,17 @@ void calc_amostra(calc_t *c, int32_t v_mv, int32_t i_mv)
     c->sii += i * i;
     c->svi += v * i;
     c->n++;
+
+    /* Tensão alinhada guardada; com 1/4 de ciclo de histórico, acumula v(t − T/4)·i(t) para Q */
+    c->hist_va[c->alinhadas % CALC_HIST_Q] = (int32_t)v;
+    c->alinhadas++;
+    if (c->alinhadas > c->atraso_q) {
+        int64_t vq = c->hist_va[(c->alinhadas - 1 - c->atraso_q) % CALC_HIST_Q];
+        c->sq += vq * i;
+        c->svq += vq;
+        c->siq += i;
+        c->nq++;
+    }
 }
 
 bool calc_fechar_janela(calc_t *c, calc_resultado_t *r)
@@ -95,10 +116,28 @@ bool calc_fechar_janela(calc_t *c, calc_resultado_t *r)
     double v_pino = sqrt(var_v) / q8 / 1000.0;
     double i_pino = sqrt(var_i) / q8 / 1000.0;
     double cov_pino = cov / (q8 * q8) / 1e6;
+    double cov_q_pino = 0;
+    if (c->nq > 0) {
+        const double nq = c->nq;
+        cov_q_pino = (c->sq / nq - (c->svq / nq) * (c->siq / nq)) / (q8 * q8) / 1e6;
+    }
 
     r->v_rms = c->cfg.k_v * v_pino;
-    r->i_rms = c->cfg.k_i * i_pino;
-    r->p_w = c->cfg.k_v * c->cfg.k_i * cov_pino;
+    r->i_rms = fabs(c->cfg.k_i) * i_pino;
+    r->p_w = c->cfg.k_v * c->cfg.k_i * cov_pino;   /* o sinal de k_i corrige o sentido do sensor */
+    r->q_var = c->cfg.k_v * c->cfg.k_i * cov_q_pino;
+    if (r->i_rms < c->cfg.i_partida_a) {
+        r->i_rms = 0;                                /* sem carga: só ruído do sensor de corrente */
+        r->p_w = 0;
+        r->q_var = 0;
+    } else if (c->cfg.i_ruido_a > 0) {
+        double ruido = c->cfg.i_ruido_a * c->ganho_ruido_i;
+        double i2 = r->i_rms * r->i_rms - ruido * ruido;
+        r->i_rms = (i2 > 0) ? sqrt(i2) : 0;
+    }
+    if (r->p_w != 0 || r->q_var != 0) {
+        r->fi_graus = atan2(r->q_var, r->p_w) * 180.0 / M_PI;
+    }
     r->s_va = r->v_rms * r->i_rms;
     if (r->s_va > S_DESPREZIVEL_VA) {
         r->fp = r->p_w / r->s_va;
@@ -112,7 +151,7 @@ bool calc_fechar_janela(calc_t *c, calc_resultado_t *r)
     r->i_dc_mv = media_i / q8;
     r->n = c->n;
 
-    c->sv = c->si = c->svv = c->sii = c->svi = 0;
-    c->n = 0;
+    c->sv = c->si = c->svv = c->sii = c->svi = c->sq = c->svq = c->siq = 0;
+    c->n = c->nq = 0;
     return true;
 }

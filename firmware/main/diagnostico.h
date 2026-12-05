@@ -9,7 +9,7 @@
  */
 esp_err_t diagnostico_iniciar(aas_model_t *model, aas_server_t *servidor);
 
-/** @brief Escreve o estado de operação (ex.: "Running", "NoWiFi", "SDError"). */
+/** @brief Escreve o estado de operação (ex.: "Running", "NoSignal", "NoWiFi", "SDError"). */
 void diagnostico_estado(const char *estado);
 
 /** @brief Atualiza as métricas de memória, rede e tempo ligado (chamar a cada 1 s). */

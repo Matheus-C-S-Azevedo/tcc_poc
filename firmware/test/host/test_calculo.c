@@ -26,6 +26,8 @@ typedef struct {
     double atraso_zmpt;     /* atraso do sensor de tensão, graus */
     double h3;              /* amplitude da 3ª harmônica da tensão, relativa à fundamental */
     double ruido_mv;        /* ruído uniforme ±ruido_mv em cada amostra */
+    int inverter;           /* sensor de corrente montado no sentido inverso */
+    double f_hz;            /* frequência real da rede (0 = 60 Hz) */
 } sinal_t;
 
 static uint32_t s_semente = 12345;
@@ -45,7 +47,7 @@ static calc_config_t config_padrao(void)
 /* Alimenta `n` pares a partir da amostra `inicio`. */
 static void alimentar(calc_t *c, const sinal_t *s, uint32_t inicio, uint32_t n)
 {
-    const double w = 2 * M_PI * F_REDE;
+    const double w = 2 * M_PI * (s->f_hz > 0 ? s->f_hz : F_REDE);
     const double a_v = s->v_rms * sqrt(2) / K_V * 1000.0;       /* amplitude no pino, mV */
     const double a_i = s->i_rms * sqrt(2) / K_I * 1000.0;
     const double rad = M_PI / 180.0;
@@ -54,7 +56,7 @@ static void alimentar(calc_t *c, const sinal_t *s, uint32_t inicio, uint32_t n)
         double tv = t - s->atraso_zmpt * rad / w;               /* tensão chega atrasada pelo sensor */
         double ti = t + 0.5 / FS;                               /* corrente lida meia amostra depois */
         double v = DC_V_MV + a_v * (sin(w * tv) + s->h3 * sin(3 * w * tv));
-        double i = DC_I_MV + a_i * sin(w * ti - s->fi_graus * rad);
+        double i = DC_I_MV + (s->inverter ? -a_i : a_i) * sin(w * ti - s->fi_graus * rad);
         if (s->ruido_mv > 0) {
             v += ruido(s->ruido_mv);
             i += ruido(s->ruido_mv);
@@ -207,4 +209,118 @@ void test_c9_faixa_de_corrente(void)
                100 * ERRO_REL(r.i_rms, correntes[k]));
         TEST_ASSERT_TRUE(ERRO_REL(r.i_rms, correntes[k]) < 0.01);
     }
+}
+
+/* 10. Sensor de corrente invertido (P < 0 na placa): k_i negativo devolve P > 0, sem mudar I */
+void test_c10_sensor_de_corrente_invertido(void)
+{
+    sinal_t s = {.v_rms = 127.0, .i_rms = 1.09, .fi_graus = 22.5, .inverter = 1};
+    calc_config_t cfg = config_padrao();
+    calc_resultado_t sem = medir(&s, &cfg);
+    cfg.k_i = -K_I;
+    calc_resultado_t com = medir(&s, &cfg);
+    printf("    invertido: P = %.2f W, FP = %.4f -> com k_i < 0: P = %.2f W, FP = %.4f, I = %.4f A\n",
+           sem.p_w, sem.fp, com.p_w, com.fp, com.i_rms);
+    TEST_ASSERT_TRUE(sem.p_w < 0);
+    TEST_ASSERT_TRUE(com.p_w > 0);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, sem.i_rms, com.i_rms);
+    TEST_ASSERT_DOUBLE_WITHIN(0.002, cos(22.5 * M_PI / 180), com.fp);
+}
+
+/* 11. Corrente de partida: ruído sem carga vira 0; uma carga pequena acima dela é medida */
+void test_c11_corrente_de_partida(void)
+{
+    calc_config_t cfg = config_padrao();
+    cfg.i_partida_a = 0.08;
+    sinal_t ruido_so = {.v_rms = 127.0, .i_rms = 0.043};       /* piso de ruído medido na placa */
+    calc_resultado_t r = medir(&ruido_so, &cfg);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0, r.i_rms);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0, r.p_w);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0, r.s_va);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0, r.fp);
+    TEST_ASSERT_TRUE(ERRO_REL(r.v_rms, 127.0) < 0.001);      /* a tensão continua medida */
+    sinal_t carga = {.v_rms = 127.0, .i_rms = 0.10};
+    r = medir(&carga, &cfg);
+    printf("    0,043 A -> I = %.3f A, S = %.2f VA; 0,10 A -> I = %.4f A, FP = %.4f\n",
+           0.0, 0.0, r.i_rms, r.fp);
+    TEST_ASSERT_TRUE(ERRO_REL(r.i_rms, 0.10) < 0.01);
+    TEST_ASSERT_TRUE(r.fp > 0.999);
+}
+
+/* 12. Potência reativa e ângulo: carga indutiva de 30° e erro de fase do sensor visto como ângulo */
+void test_c12_reativa_e_angulo(void)
+{
+    calc_config_t cfg = config_padrao();
+    sinal_t ind = {.v_rms = 127.0, .i_rms = 1.0, .fi_graus = 30};
+    calc_resultado_t r = medir(&ind, &cfg);
+    printf("    indutiva 30°: Q = %.2f var (esperado %.2f), ângulo = %.3f°\n", r.q_var,
+           127.0 * sin(30 * M_PI / 180), r.fi_graus);
+    TEST_ASSERT_DOUBLE_WITHIN(0.05, 30.0, r.fi_graus);
+    TEST_ASSERT_TRUE(ERRO_REL(r.q_var, 127.0 * 0.5) < 0.005);
+
+    /* Resistiva, sensor de tensão atrasando 3°, sem correção: o ângulo mostra −3° (corrente parece
+     * adiantada) e indica PhaseCorrection = −ângulo = +3° */
+    sinal_t res = {.v_rms = 127.0, .i_rms = 0.197, .atraso_zmpt = 3};
+    r = medir(&res, &cfg);
+    printf("    resistiva com sensor atrasando 3°: ângulo = %.3f° -> PhaseCorrection = %.3f°\n",
+           r.fi_graus, -r.fi_graus);
+    TEST_ASSERT_DOUBLE_WITHIN(0.05, -3.0, r.fi_graus);
+    cfg.fase_graus = -r.fi_graus;
+    r = medir(&res, &cfg);
+    TEST_ASSERT_DOUBLE_WITHIN(0.05, 0.0, r.fi_graus);
+}
+
+/* 13. Carga pequena (ferro de solda, 0,197 A) com o ruído do sensor de corrente da placa
+ *     (0,061 A RMS nas amostras brutas; ~0,043 A depois da interpolação de meia amostra, que é o piso
+ *     visto sem carga e sem correção de fase). Sem desconto, o ruído infla I e S e o FP de uma carga
+ *     resistiva cai; com desconto, o FP volta a ~1 nos dois casos: corrente interpolada
+ *     (PhaseCorrection = 0) e corrente bruta (tensão atrasada, como na placa com −22°). */
+void test_c13_ruido_de_corrente_descontado(void)
+{
+    const double ruido_bruto = 0.061;
+    const double amp_mv = ruido_bruto / K_I * 1000.0 * sqrt(3);        /* uniforme ±amp_mv */
+    calc_config_t cfg = config_padrao();
+    sinal_t vazio = {.v_rms = 127.0, .ruido_mv = amp_mv};
+    double piso = medir(&vazio, &cfg).i_rms;
+    TEST_ASSERT_DOUBLE_WITHIN(0.004, ruido_bruto / sqrt(2), piso);
+
+    const double fases[] = {0, -22};
+    for (int k = 0; k < 2; k++) {
+        sinal_t s = {.v_rms = 127.0, .i_rms = 0.197, .ruido_mv = amp_mv, .atraso_zmpt = fases[k]};
+        cfg = config_padrao();
+        cfg.fase_graus = fases[k];
+        calc_resultado_t sem = medir(&s, &cfg);
+        cfg.i_ruido_a = ruido_bruto;
+        calc_resultado_t com = medir(&s, &cfg);
+        printf("    fase %.0f°: piso %.4f A; sem desconto I = %.4f A, FP = %.4f; com desconto "
+               "I = %.4f A, FP = %.4f; ângulo %.2f°\n", fases[k], piso, sem.i_rms, sem.fp,
+               com.i_rms, com.fp, com.fi_graus);
+        TEST_ASSERT_TRUE(sem.fp < 0.985);
+        TEST_ASSERT_TRUE(ERRO_REL(com.i_rms, 0.197) < 0.01);
+        TEST_ASSERT_TRUE(com.fp > 0.995);
+        TEST_ASSERT_DOUBLE_WITHIN(1.0, 0.0, com.fi_graus);
+    }
+}
+
+/* 14. Janela sem número inteiro de ciclos (na placa: ADC a ~5994 Hz → 60,06 ciclos por janela).
+ *     Q e o ângulo devem ficar estáveis de uma janela para a outra, com o DC dos sensores presente. */
+void test_c14_q_estavel_sem_ciclos_inteiros(void)
+{
+    sinal_t s = {.v_rms = 127.0, .i_rms = 0.197, .f_hz = 60.06};
+    calc_config_t cfg = config_padrao();
+    calc_t c;
+    calc_resultado_t r;
+    calc_iniciar(&c, &cfg);
+    alimentar(&c, &s, 0, 600);
+    calc_fechar_janela(&c, &r);
+    double min = 1e9, max = -1e9;
+    for (uint32_t j = 0; j < 20; j++) {
+        alimentar(&c, &s, 600 + j * 6000, 6000);
+        calc_fechar_janela(&c, &r);
+        min = fmin(min, r.fi_graus);
+        max = fmax(max, r.fi_graus);
+    }
+    printf("    60,06 Hz, carga resistiva, 20 janelas: ângulo entre %.3f° e %.3f°\n", min, max);
+    TEST_ASSERT_DOUBLE_WITHIN(0.3, 0.0, min);
+    TEST_ASSERT_DOUBLE_WITHIN(0.3, 0.0, max);
 }
