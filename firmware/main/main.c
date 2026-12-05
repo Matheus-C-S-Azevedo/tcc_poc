@@ -13,6 +13,7 @@
 #include "aas_core.h"
 #include "diagnostico.h"
 #include "opcua_server.h"
+#include "tempo.h"
 #include "reset_info.h"
 #include "wifi.h"
 
@@ -134,6 +135,7 @@ void app_main(void)
         return;
     }
     log_heap("wifi");
+    tempo_iniciar();
 
 #if CONFIG_TCC_SERVIDOR_MINIMO
     opcua_server_iniciar(&ip);

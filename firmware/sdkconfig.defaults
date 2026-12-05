@@ -22,3 +22,6 @@ CONFIG_FREERTOS_HZ=1000
 #   causou travamentos esporádicos de ~1 s e falhas de conexão
 CONFIG_OPEN62541_ALOCAR_PSRAM=y
 CONFIG_TCC_WIFI_ECONOMIA_ENERGIA=y
+
+# SNTP: NTP.br e pool.ntp.org (main/tempo.c)
+CONFIG_LWIP_SNTP_MAX_SERVERS=2
