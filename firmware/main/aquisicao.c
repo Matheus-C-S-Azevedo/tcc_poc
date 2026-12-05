@@ -36,6 +36,13 @@ static const char *TAG = "aquisicao";
  * sensores estão sem alimentação (placa só no USB) ou ligando: a janela é descartada. */
 #define DC_MIN_MV          1250
 #define DC_MAX_MV          1750
+/* Faixa plausível de cada amostra no pino. Com 127 V a tensão oscila ±0,33 V em torno de ~1,5 V, e a
+ * corrente de 5 A de pico (limite do ACS712-05B) dá ±0,56 V. Amostras fora de 0,7–2,3 V só aparecem
+ * com a alimentação dos sensores caindo ou subindo (o DC médio da janela pode ainda parecer normal)
+ * ou acima da faixa do sensor: a janela é descartada se tiver mais de 0,5% delas (~5 ms). */
+#define AMOSTRA_MIN_MV     700
+#define AMOSTRA_MAX_MV     2300
+#define FORA_MAX           (PARES_POR_JANELA / 200)
 
 #define PILHA_TASK         4096
 #define PRIORIDADE_TASK    10
@@ -107,6 +114,7 @@ static void tarefa_aquisicao(void *arg)
     int64_t tempo_proc = 0;
     int64_t inicio_janela = esp_timer_get_time();
     bool sinal_ok = true;
+    uint32_t fora_da_faixa = 0;
 
     while (true) {
         uint32_t lidos = 0;
@@ -133,6 +141,10 @@ static void tarefa_aquisicao(void *arg)
                 continue;
             }
             adc_cali_raw_to_voltage(s_cali_i, (int)s_dados[k].raw_data, &mv);
+            if (v_pendente < AMOSTRA_MIN_MV || v_pendente > AMOSTRA_MAX_MV ||
+                mv < AMOSTRA_MIN_MV || mv > AMOSTRA_MAX_MV) {
+                fora_da_faixa++;
+            }
             calc_amostra(calc, v_pendente, mv);
             v_pendente = -1;
             pares++;
@@ -143,10 +155,11 @@ static void tarefa_aquisicao(void *arg)
                 t0 = agora;
                 double duracao_s = (agora - inicio_janela) / 1e6;
                 calc_fechar_janela(calc, &r);
-                bool valida = dc_valido(r.v_dc_mv) && dc_valido(r.i_dc_mv);
+                bool valida = dc_valido(r.v_dc_mv) && dc_valido(r.i_dc_mv) &&
+                              fora_da_faixa <= FORA_MAX;
                 if (!valida) {
-                    ESP_LOGW(TAG, "Janela descartada: DC v/i=%.0f/%.0f mV (sensores sem alimentação?)",
-                             r.v_dc_mv, r.i_dc_mv);
+                    ESP_LOGW(TAG, "Janela descartada: DC v/i=%.0f/%.0f mV, %" PRIu32 " amostras fora da "
+                             "faixa (alimentação dos sensores?)", r.v_dc_mv, r.i_dc_mv, fora_da_faixa);
                     double dc_v = r.v_dc_mv, dc_i = r.i_dc_mv;
                     memset(&r, 0, sizeof(r));          /* publica zero, não um valor espúrio */
                     r.v_dc_mv = dc_v;
@@ -171,6 +184,7 @@ static void tarefa_aquisicao(void *arg)
                          r.v_rms, r.i_rms, r.p_w, r.s_va, r.fp, r.q_var, r.fi_graus, r.v_dc_mv,
                          r.i_dc_mv, pares / duracao_s, tempo_proc, s_overflows);
                 pares = 0;
+                fora_da_faixa = 0;
                 tempo_proc = 0;
                 inicio_janela = agora;
             }
