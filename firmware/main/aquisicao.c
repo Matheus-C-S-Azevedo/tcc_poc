@@ -114,6 +114,7 @@ static void tarefa_aquisicao(void *arg)
     int64_t tempo_proc = 0;
     int64_t inicio_janela = esp_timer_get_time();
     bool sinal_ok = true;
+    bool anterior_ok = false;   /* a 1ª janela depois do boot ou de uma falha também é descartada */
     uint32_t fora_da_faixa = 0;
 
     while (true) {
@@ -155,11 +156,17 @@ static void tarefa_aquisicao(void *arg)
                 t0 = agora;
                 double duracao_s = (agora - inicio_janela) / 1e6;
                 calc_fechar_janela(calc, &r);
-                bool valida = dc_valido(r.v_dc_mv) && dc_valido(r.i_dc_mv) &&
-                              fora_da_faixa <= FORA_MAX;
+                /* Sinal na faixa nesta janela; e na anterior também, porque logo depois que a
+                 * alimentação volta o ZMPT101B ainda está estabilizando (ensaio: 144 V numa janela
+                 * que passou pelos outros critérios) */
+                bool na_faixa = dc_valido(r.v_dc_mv) && dc_valido(r.i_dc_mv) &&
+                                fora_da_faixa <= FORA_MAX;
+                bool valida = na_faixa && anterior_ok;
+                anterior_ok = na_faixa;
                 if (!valida) {
                     ESP_LOGW(TAG, "Janela descartada: DC v/i=%.0f/%.0f mV, %" PRIu32 " amostras fora da "
-                             "faixa (alimentação dos sensores?)", r.v_dc_mv, r.i_dc_mv, fora_da_faixa);
+                             "faixa%s", r.v_dc_mv, r.i_dc_mv, fora_da_faixa,
+                             na_faixa ? " (sinal voltando: aguardando estabilizar)" : " (alimentação dos sensores?)");
                     double dc_v = r.v_dc_mv, dc_i = r.i_dc_mv;
                     memset(&r, 0, sizeof(r));          /* publica zero, não um valor espúrio */
                     r.v_dc_mv = dc_v;
