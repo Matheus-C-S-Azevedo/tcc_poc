@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "aas_core.h"
+#include "aquisicao.h"
 #include "diagnostico.h"
 #include "opcua_server.h"
 #include "tempo.h"
@@ -108,6 +109,7 @@ static void iniciar_aas(const esp_ip4_addr_t *ip)
     log_heap("opcua");
 
     ESP_ERROR_CHECK(diagnostico_iniciar(model, servidor));
+    ESP_ERROR_CHECK(aquisicao_iniciar(model));
     diagnostico_estado("Running");
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
