@@ -184,8 +184,11 @@ static void tarefa_aquisicao(void *arg)
                     r.i_dc_mv = dc_i;
                 }
                 taskENTER_CRITICAL(&s_mux_energia);
-                if (valida && r.p_w > 0) {
-                    s_energia_wh += r.p_w * (pares / (double)FS_CANAL_HZ) / 3600.0;
+                /* Δt medido pelo esp_timer, não o nominal (pares / FS_CANAL_HZ): o divisor de clock
+                 * do ADC é inteiro e a taxa real sai ~0,16% acima da pedida (ensaio de 12 h, D19).
+                 * As durações se encadeiam (inicio_janela = agora), então a soma segue o relógio. */
+                if (valida && r.p_w > 0 && duracao_s < 2.0) {
+                    s_energia_wh += r.p_w * duracao_s / 3600.0;
                 }
                 double energia_wh = s_energia_wh;
                 taskEXIT_CRITICAL(&s_mux_energia);
