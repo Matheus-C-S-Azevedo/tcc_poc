@@ -1,4 +1,14 @@
 dependencies:
+  espressif/cjson:
+    component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.7.19~2
   idf:
     source:
       type: idf
@@ -7,6 +17,8 @@ dependencies:
     dependencies:
     - name: idf
       version: '>=6.0'
+    - name: espressif/cjson
+      version: ^1.7.19
     source:
       path: ../../esp_aas_core
       type: local

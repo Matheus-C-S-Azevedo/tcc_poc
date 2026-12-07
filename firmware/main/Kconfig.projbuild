@@ -1,0 +1,48 @@
+menu "TCC PoC"
+
+    config TCC_WIFI_SSID
+        string "SSID da rede Wi-Fi (2,4 GHz)"
+        default ""
+        help
+            Defina em sdkconfig.local (fora do git) para não publicar a credencial.
+
+    config TCC_WIFI_PASSWORD
+        string "Senha da rede Wi-Fi"
+        default ""
+        help
+            Defina em sdkconfig.local (fora do git) para não publicar a credencial.
+
+    config TCC_WIFI_ECONOMIA_ENERGIA
+        bool "Economia de energia do Wi-Fi (modem sleep)"
+        default y
+        help
+            Ligado: o rádio dorme entre os beacons do roteador (menor consumo, maior latência).
+            Desligado: o rádio fica sempre ativo (menor latência). Para um equipamento
+            alimentado pela rede elétrica, desligar costuma ser a melhor escolha.
+
+    config TCC_OPCUA_PORT
+        int "Porta do servidor OPC UA"
+        default 4840
+
+    config TCC_SD_FORMATAR
+        bool "Formatar o cartão SD em FAT32 se ele não tiver FAT (APAGA o cartão)"
+        default n
+        help
+            O FatFs do ESP-IDF vem sem exFAT, e cartões acima de 32 GB saem de fábrica em exFAT.
+            Ligar só para preparar um cartão novo, gravar uma vez e desligar de novo.
+
+    choice TCC_SERVIDOR
+        prompt "Servidor OPC UA"
+        default TCC_SERVIDOR_AAS
+        help
+            Permite gravar as duas versões a partir do mesmo código, para comparar o custo
+            de memória e a latência do AAS completo com o servidor mínimo.
+
+        config TCC_SERVIDOR_AAS
+            bool "AAS completo (esp_aas_core, modelo do medidor)"
+
+        config TCC_SERVIDOR_MINIMO
+            bool "Servidor mínimo da prova de viabilidade (6 variáveis de diagnóstico)"
+    endchoice
+
+endmenu
